@@ -18,9 +18,41 @@ type HttpClient struct {
 	httpClient *http.Client
 }
 
+// fallbackAuthRoundTripper delegates to authTransport only when the request
+// does not already include an Authorization header (for example, from
+// per-request basic_auth or headers).
+type fallbackAuthRoundTripper struct {
+	authTransport http.RoundTripper
+	baseTransport http.RoundTripper
+}
+
+func (t fallbackAuthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("Authorization") != "" {
+		return t.baseTransport.RoundTrip(req)
+	}
+
+	return t.authTransport.RoundTrip(req)
+}
+
 func NewClient(ctx context.Context, opts HttpClientOptions) (*HttpClient, error) {
-	ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: opts.token})
-	c := oauth2.NewClient(ctx, ts)
+	var c *http.Client
+	var baseTransport http.RoundTripper = http.DefaultTransport
+
+	if opts.token != "" {
+		ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: opts.token})
+		c = oauth2.NewClient(ctx, ts)
+		if oauthTransport, ok := c.Transport.(*oauth2.Transport); ok && oauthTransport.Base != nil {
+			baseTransport = oauthTransport.Base
+		}
+		c.Transport = fallbackAuthRoundTripper{
+			authTransport: c.Transport,
+			baseTransport: baseTransport,
+		}
+	} else {
+		c = &http.Client{
+			Transport: baseTransport,
+		}
+	}
 
 	c.Transport = transport.TeeRoundTripper{
 		RoundTripper: c.Transport,

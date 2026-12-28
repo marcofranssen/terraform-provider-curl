@@ -22,6 +22,7 @@ Provision a Dex oauth2 client.
 
 ### Optional
 
+- `basic_auth` (Attributes) HTTP Basic authentication credentials sent in the request. Takes precedence over any Authorization header in headers and any provider-level token. (see [below for nested schema](#nestedatt--basic_auth))
 - `data` (String) The data sent in the request.
 - `headers` (Map of String) Headers sent in the request.
 
@@ -30,3 +31,11 @@ Provision a Dex oauth2 client.
 - `id` (Number) The ID of this resource.
 - `response_body` (String) Response body returned from the HTTP request.
 - `response_status_code` (Number) HTTP Statuscode returned from the HTTP request.
+
+<a id="nestedatt--basic_auth"></a>
+### Nested Schema for `basic_auth`
+
+Required:
+
+- `password` (String, Sensitive) Password for HTTP Basic authentication.
+- `username` (String) Username for HTTP Basic authentication.
