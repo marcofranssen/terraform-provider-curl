@@ -11,13 +11,17 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 )
 
 // Ensure the implementation satisfies the expected interfaces.
 var (
-	_ datasource.DataSource              = &curlRequestDataSource{}
-	_ datasource.DataSourceWithConfigure = &curlRequestDataSource{}
+	_ datasource.DataSource                   = &curlRequestDataSource{}
+	_ datasource.DataSourceWithConfigure      = &curlRequestDataSource{}
+	_ datasource.DataSourceWithValidateConfig = &curlRequestDataSource{}
 )
 
 // NewCurlRequestDataSource instantiates a new curl request data source.
@@ -52,12 +56,18 @@ func (*curlRequestDataSource) Metadata(_ context.Context, req datasource.Metadat
 	resp.TypeName = req.ProviderTypeName + "_request"
 }
 
+type basicAuthModel struct {
+	Username types.String `tfsdk:"username"`
+	Password types.String `tfsdk:"password"`
+}
+
 type requestDataSourceModel struct {
 	ID                 types.Int64  `tfsdk:"id"`
 	URI                types.String `tfsdk:"uri"`
 	HTTPMethod         types.String `tfsdk:"http_method"`
 	Data               types.String `tfsdk:"data"`
 	Headers            types.Map    `tfsdk:"headers"`
+	BasicAuth          types.Object `tfsdk:"basic_auth"`
 	ResponseStatusCode types.Int64  `tfsdk:"response_status_code"`
 	ResponseBody       types.String `tfsdk:"response_body"`
 }
@@ -87,6 +97,21 @@ func (*curlRequestDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 				Optional:    true,
 				ElementType: types.StringType,
 			},
+			"basic_auth": schema.SingleNestedAttribute{
+				Description: "HTTP Basic authentication credentials sent in the request. Takes precedence over any Authorization header in headers and any provider-level token.",
+				Optional:    true,
+				Attributes: map[string]schema.Attribute{
+					"username": schema.StringAttribute{
+						Description: "Username for HTTP Basic authentication.",
+						Required:    true,
+					},
+					"password": schema.StringAttribute{
+						Description: "Password for HTTP Basic authentication.",
+						Required:    true,
+						Sensitive:   true,
+					},
+				},
+			},
 			"response_status_code": schema.Int64Attribute{
 				Description: "HTTP Statuscode returned from the HTTP request.",
 				Computed:    true,
@@ -99,6 +124,56 @@ func (*curlRequestDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 	}
 }
 
+func extractBasicAuth(ctx context.Context, basicAuthObj types.Object) (*basicAuthModel, diag.Diagnostics) {
+	var diags diag.Diagnostics
+
+	if basicAuthObj.IsNull() || basicAuthObj.IsUnknown() {
+		return nil, diags
+	}
+
+	var auth basicAuthModel
+	diags.Append(basicAuthObj.As(ctx, &auth, basetypes.ObjectAsOptions{})...)
+	if diags.HasError() {
+		return nil, diags
+	}
+
+	if auth.Username.IsNull() || (!auth.Username.IsUnknown() && auth.Username.ValueString() == "") {
+		diags.AddAttributeError(
+			path.Root("basic_auth").AtName("username"),
+			"Invalid basic_auth configuration",
+			"Both username and password must be provided as non-empty values when basic_auth is configured.",
+		)
+	}
+
+	if auth.Password.IsNull() || (!auth.Password.IsUnknown() && auth.Password.ValueString() == "") {
+		diags.AddAttributeError(
+			path.Root("basic_auth").AtName("password"),
+			"Invalid basic_auth configuration",
+			"Both username and password must be provided as non-empty values when basic_auth is configured.",
+		)
+	}
+
+	if diags.HasError() {
+		return nil, diags
+	}
+
+	return &auth, diags
+}
+
+// ValidateConfig implements datasource.DataSourceWithValidateConfig.
+func (*curlRequestDataSource) ValidateConfig(ctx context.Context, req datasource.ValidateConfigRequest, resp *datasource.ValidateConfigResponse) {
+	var config requestDataSourceModel
+
+	diags := req.Config.Get(ctx, &config)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	_, diags = extractBasicAuth(ctx, config.BasicAuth)
+	resp.Diagnostics.Append(diags...)
+}
+
 // Read implements datasource.DataSource.
 func (d *curlRequestDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
 	var state requestDataSourceModel
@@ -106,6 +181,20 @@ func (d *curlRequestDataSource) Read(ctx context.Context, req datasource.ReadReq
 	diags := req.Config.Get(ctx, &state)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	basicAuth, diags := extractBasicAuth(ctx, state.BasicAuth)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if state.BasicAuth.IsUnknown() || (basicAuth != nil && (basicAuth.Username.IsUnknown() || basicAuth.Password.IsUnknown())) {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("basic_auth"),
+			"Invalid basic_auth configuration",
+			"Both username and password must be known values when making the request.",
+		)
 		return
 	}
 
@@ -136,6 +225,10 @@ func (d *curlRequestDataSource) Read(ctx context.Context, req datasource.ReadReq
 
 	for header, value := range headers {
 		httpRequest.Header.Set(header, value.ValueString())
+	}
+
+	if basicAuth != nil {
+		httpRequest.SetBasicAuth(basicAuth.Username.ValueString(), basicAuth.Password.ValueString())
 	}
 
 	r, err := d.client.Do(httpRequest)
